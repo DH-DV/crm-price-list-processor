@@ -18,8 +18,7 @@
  */
 
 import ExcelJS from 'exceljs';
-import { fetchAssortmentByBarcodes } from './moysklad.js';
-
+import { fetchAssortmentByBarcodes, BARCODE_CHUNK_SIZE } from './moysklad.js';
 /**
  * Ошибка валидации структуры исходного файла Excel.
  * Выбрасывается, если файл поврежден, не содержит листов или не является ожидаемой таблицей.
@@ -121,9 +120,8 @@ export async function transformXlsx(content, moyskladConfig, customFetch = fetch
   // 3. Запрос в API МойСклад по всем найденным штрихкодам
   const barcodes = items.map((it) => it.barcode).filter(Boolean);
   const uniqueCount = new Set(barcodes).size;
-  const chunkCount = Math.ceil(uniqueCount / 10);
+  const chunkCount = Math.ceil(uniqueCount / BARCODE_CHUNK_SIZE);
   console.log(`[INFO] [${new Date().toISOString()}] Отобрано позиций с количеством > 0: ${items.length}, уникальных штрихкодов: ${uniqueCount}, чанков МойСклад: ${chunkCount}`);
-
   const assortmentMap = await fetchAssortmentByBarcodes(barcodes, moyskladConfig, customFetch);
   // 4. Формирование итогового документа Excel
   const result = new ExcelJS.Workbook();

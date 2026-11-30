@@ -37,6 +37,15 @@ export class MoySkladUnavailableError extends Error {
   }
 }
 
+// =========================================================================
+// ФЛАГ ВРЕМЕННОГО РЕШЕНИЯ
+// true  - временный режим: по 1 ШК на чанк, limit=100, отсев неуникальных ШК
+// false - штатный режим: по 10 ШК на чанк, limit по размеру чанка
+// =========================================================================
+export const USE_TEMPORARY_SOLUTION = false;
+
+export const BARCODE_CHUNK_SIZE = USE_TEMPORARY_SOLUTION ? 1 : 10;
+
 /**
  * Задержка выполнения на указанное количество миллисекунд.
  *
@@ -46,6 +55,7 @@ export class MoySkladUnavailableError extends Error {
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
+
 /**
  * Вспомогательная функция для разделения массива элементов на чанки (порции) заданного размера.
  *
@@ -64,7 +74,6 @@ export function chunkArray(array, size) {
   }
   return chunks;
 }
-
 /**
  * Выполняет один GET-запрос к API МойСклад для одной пачки штрихкодов (до 10 штук).
  *
@@ -86,9 +95,8 @@ export async function fetchAssortmentChunk(barcodeChunk, config, customFetch = f
   // Формируем строковый фильтр МойСклад: фильтры через точку с запятой работают как логическое «ИЛИ»
   // для одинаковых ключей в API МойСклад (filter=barcode=111;barcode=222)
   const filterParam = barcodeChunk.map((bc) => `barcode=${encodeURIComponent(bc)}`).join(';');
-  // ВРЕМЕННОЕ РЕШЕНИЕ: limit=100 вместо limit=${barcodeChunk.length}
-  const url = `${config.apiUrl}/entity/assortment?limit=100&expand=product&filter=${filterParam}`;
-  const maxRetries = 3;
+  const limit = USE_TEMPORARY_SOLUTION ? 100 : barcodeChunk.length;
+  const url = `${config.apiUrl}/entity/assortment?limit=${limit}&expand=product&filter=${filterParam}`;  const maxRetries = 3;
   let response;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -200,9 +208,8 @@ export async function fetchAssortmentByBarcodes(barcodes, config, customFetch = 
   // Получаем уникальный список штрихкодов для оптимизации числа сетевых запросов
   const uniqueBarcodes = [...new Set(barcodes.map((b) => String(b).trim()).filter(Boolean))];
 
-  // ВРЕМЕННОЕ РЕШЕНИЕ: Разбиваем на чанки по 1 шт. вместо 10
-  const chunks = chunkArray(uniqueBarcodes, 1);
-  // Выполняем запросы для всех чанков и объединяем результаты в единый массив
+  // ВРЕМЕННОЕ РЕШЕНИЕ: Разбиваем на чанки по BARCODE_CHUNK_SIZE шт.
+  const chunks = chunkArray(uniqueBarcodes, BARCODE_CHUNK_SIZE);  // Выполняем запросы для всех чанков и объединяем результаты в единый массив
   const allRows = [];
   const delayMs = config.requestDelayMs ?? 150;
 
@@ -216,41 +223,64 @@ export async function fetchAssortmentByBarcodes(barcodes, config, customFetch = 
       await sleep(delayMs);
     }
   }
-  // ВРЕМЕННОЕ РЕШЕНИЕ:
-  // 1. Дедупликация сущностей по id (на случай повторов в ответах)
-  // 2. Поиск сущностей по каждому штрихкоду
-  // 3. Если результатов > 1 (штрихкод привязан к нескольким сущностям в МС),
-  //    штрихкод исключается из дальнейшей обработки и регистрируется как неуникальный
   const barcodeMap = new Map();
   const nonUniqueBarcodes = [];
-  const uniqueEntities = Array.from(new Map(allRows.map((e) => [e.id, e])).values());
 
-  for (const barcode of uniqueBarcodes) {
-    const matchingEntities = uniqueEntities.filter((row) => entityMatchesBarcode(row, barcode));
+  if (USE_TEMPORARY_SOLUTION) {
+    // =======================================================================
+    // [ВРЕМЕННОЕ РЕШЕНИЕ]: Режим выявления и отсева неуникальных штрихкодов
+    // 1. Дедупликация сущностей по id (исключение повторов в ответе API).
+    // 2. Если по штрихкоду найдено > 1 сущности -> исключаем из выгрузки и
+    //    сохраняем в nonUniqueBarcodes для вывода в ответном письме.
+    // =======================================================================
+    const uniqueEntities = Array.from(new Map(allRows.map((e) => [e.id, e])).values());
 
-    if (matchingEntities.length > 1) {
-      nonUniqueBarcodes.push(barcode);
-      continue;
+    for (const barcode of uniqueBarcodes) {
+      const matchingEntities = uniqueEntities.filter((row) => entityMatchesBarcode(row, barcode));
+
+      if (matchingEntities.length > 1) {
+        nonUniqueBarcodes.push(barcode);
+        continue;
+      }
+
+      if (matchingEntities.length === 0) {
+        throw new BarcodeNotFoundError(barcode);
+      }
+
+      const entity = matchingEntities[0];
+      const type = entity.meta?.type || (entity.product ? 'variant' : 'product');
+      const id = entity.id;
+
+      let productId = null;
+      if (type === 'variant') {
+        productId = entity.product?.id || entity.product?.meta?.href?.split('/')?.pop() || null;
+      }
+
+      barcodeMap.set(barcode, { type, id, productId });
     }
-    if (matchingEntities.length === 0) {
-      throw new BarcodeNotFoundError(barcode);
+  } else {
+    // =======================================================================
+    // [ШТАТНЫЙ РЕЖИМ]: Стандартное сопоставление 1-к-1 из исходной версии
+    // =======================================================================
+    for (const barcode of uniqueBarcodes) {
+      const entity = allRows.find((row) => entityMatchesBarcode(row, barcode));
+
+      if (!entity) {
+        throw new BarcodeNotFoundError(barcode);
+      }
+
+      const type = entity.meta?.type || (entity.product ? 'variant' : 'product');
+      const id = entity.id;
+
+      let productId = null;
+      if (type === 'variant') {
+        productId = entity.product?.id || entity.product?.meta?.href?.split('/')?.pop() || null;
+      }
+
+      barcodeMap.set(barcode, { type, id, productId });
     }
-
-    const entity = matchingEntities[0];
-    const type = entity.meta?.type || (entity.product ? 'variant' : 'product');
-    const id = entity.id;
-
-    let productId = null;
-    if (type === 'variant') {
-      productId = entity.product?.id || entity.product?.meta?.href?.split('/')?.pop() || null;
-    }
-
-    barcodeMap.set(barcode, {
-      type,
-      id,
-      productId,
-    });
   }
 
   barcodeMap.nonUniqueBarcodes = nonUniqueBarcodes;
-  return barcodeMap;}
+  return barcodeMap;
+}
