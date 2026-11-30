@@ -86,9 +86,8 @@ export async function fetchAssortmentChunk(barcodeChunk, config, customFetch = f
   // Формируем строковый фильтр МойСклад: фильтры через точку с запятой работают как логическое «ИЛИ»
   // для одинаковых ключей в API МойСклад (filter=barcode=111;barcode=222)
   const filterParam = barcodeChunk.map((bc) => `barcode=${encodeURIComponent(bc)}`).join(';');
-  // ВРЕМЕННОЕ РЕШЕНИЕ: limit=1 вместо limit=${barcodeChunk.length}
-  const url = `${config.apiUrl}/entity/assortment?limit=1&expand=product&filter=${filterParam}`;
-
+  // ВРЕМЕННОЕ РЕШЕНИЕ: limit=100 вместо limit=${barcodeChunk.length}
+  const url = `${config.apiUrl}/entity/assortment?limit=100&expand=product&filter=${filterParam}`;
   const maxRetries = 3;
   let response;
 
@@ -217,25 +216,32 @@ export async function fetchAssortmentByBarcodes(barcodes, config, customFetch = 
       await sleep(delayMs);
     }
   }
-  // Создаем карту соответствия: штрихкод -> нормализованная запись
+  // ВРЕМЕННОЕ РЕШЕНИЕ:
+  // 1. Дедупликация сущностей по id (на случай повторов в ответах)
+  // 2. Поиск сущностей по каждому штрихкоду
+  // 3. Если результатов > 1 (штрихкод привязан к нескольким сущностям в МС),
+  //    штрихкод исключается из дальнейшей обработки и регистрируется как неуникальный
   const barcodeMap = new Map();
+  const nonUniqueBarcodes = [];
+  const uniqueEntities = Array.from(new Map(allRows.map((e) => [e.id, e])).values());
 
   for (const barcode of uniqueBarcodes) {
-    // Ищем сущность, которой принадлежит данный штрихкод
-    const entity = allRows.find((row) => entityMatchesBarcode(row, barcode));
+    const matchingEntities = uniqueEntities.filter((row) => entityMatchesBarcode(row, barcode));
 
-    // Если товар по штрихкоду не найден — немедленно прерываем с указанием точного штрихкода
-    if (!entity) {
+    if (matchingEntities.length > 1) {
+      nonUniqueBarcodes.push(barcode);
+      continue;
+    }
+    if (matchingEntities.length === 0) {
       throw new BarcodeNotFoundError(barcode);
     }
 
-    // Определяем тип сущности по метаданным (type = 'product' или 'variant')
+    const entity = matchingEntities[0];
     const type = entity.meta?.type || (entity.product ? 'variant' : 'product');
     const id = entity.id;
 
     let productId = null;
     if (type === 'variant') {
-      // Для модификаций id родительского товара берется из раскрытого объекта product
       productId = entity.product?.id || entity.product?.meta?.href?.split('/')?.pop() || null;
     }
 
@@ -246,5 +252,5 @@ export async function fetchAssortmentByBarcodes(barcodes, config, customFetch = 
     });
   }
 
-  return barcodeMap;
-}
+  barcodeMap.nonUniqueBarcodes = nonUniqueBarcodes;
+  return barcodeMap;}

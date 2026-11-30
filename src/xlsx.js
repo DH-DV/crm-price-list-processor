@@ -49,9 +49,9 @@ function barcodeText(cell) {
       return String(value).padStart(format.length, '0');
     }
   }
+
   return String(cell.text || value).trim();
 }
-
 /**
  * Извлекает числовое или скалярное значение из ячейки Excel.
  * Корректно разворачивает составные объекты ячеек ExcelJS (формулы, форматированные тексты).
@@ -205,8 +205,14 @@ export async function transformXlsx(content, moyskladConfig, customFetch = fetch
         parentProductId,
         item.price,
         item.quantity,
-      ]);    }
+      ]);
+    }
   }
 
-  return Buffer.from(await result.xlsx.writeBuffer());
+  const buffer = Buffer.from(await result.xlsx.writeBuffer());
+  // ВРЕМЕННОЕ РЕШЕНИЕ: передаем информацию о неуникальных штрихкодах
+  if (assortmentMap.nonUniqueBarcodes?.length) {
+    buffer.nonUniqueBarcodes = assortmentMap.nonUniqueBarcodes;
+  }
+  return buffer;
 }

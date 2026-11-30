@@ -80,6 +80,7 @@ export async function prepareReply(mail, config, customFetch = fetch) {
   console.log(`[INFO] [${new Date().toISOString()}] Начата обработка письма от <${sender}>, тема: "${mail.subject || 'без темы'}"`);
   const attachments = [];
   const errors = [];
+  const nonUniqueBarcodesAll = [];
 
   for (const attachment of mail.attachments ?? []) {
     if (!/\.xlsx$/i.test(attachment.filename ?? '')) continue;
@@ -87,14 +88,17 @@ export async function prepareReply(mail, config, customFetch = fetch) {
     try {
       console.log(`[INFO] [${new Date().toISOString()}] Обработка вложения: "${safeName}"`);
       const processedBuffer = await transformXlsx(attachment.content, msConfig, customFetch);
+      // ВРЕМЕННОЕ РЕШЕНИЕ: сбор неуникальных штрихкодов
+      if (processedBuffer.nonUniqueBarcodes?.length) {
+        nonUniqueBarcodesAll.push(...processedBuffer.nonUniqueBarcodes);
+      }
       attachments.push({
         filename: attachment.filename,
         content: processedBuffer,
         contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       });
       console.log(`[INFO] [${new Date().toISOString()}] Вложение "${safeName}" успешно обработано`);
-    } catch (error) {
-      if (error instanceof BarcodeNotFoundError) {
+    } catch (error) {      if (error instanceof BarcodeNotFoundError) {
         console.warn(`[WARN] [${new Date().toISOString()}] Ошибка во вложении "${safeName}": Товар с ш/к ${error.barcode} не найден в МойСклад`);
         errors.push(error.message);
       } else if (error instanceof MoySkladUnavailableError) {
@@ -108,17 +112,21 @@ export async function prepareReply(mail, config, customFetch = fetch) {
       }
     }
   }
-  // Если во входящем письме вообще не было XLSX файлов и ошибок
-  if (!attachments.length && !errors.length) return null;
+  // Если во входящем письме вообще не было XLSX файлов, ошибок и сообщений
+  if (!attachments.length && !errors.length && !nonUniqueBarcodesAll.length) return null;
 
   const textLines = [];
   if (attachments.length) {
     textLines.push('Готовые файлы во вложении.');
   }
+  // ВРЕМЕННОЕ РЕШЕНИЕ: добавление сообщения о неуникальных штрихкодах
+  if (nonUniqueBarcodesAll.length) {
+    const uniqueList = [...new Set(nonUniqueBarcodesAll)];
+    textLines.push(`Неуникальные штрихкоды: ${uniqueList.join(', ')}`);
+  }
   if (errors.length) {
     textLines.push(...errors);
   }
-
   return {
     from: { address: ownAddress },
     to: { address: mail.from.value[0].address },
