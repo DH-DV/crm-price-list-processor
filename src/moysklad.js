@@ -86,7 +86,8 @@ export async function fetchAssortmentChunk(barcodeChunk, config, customFetch = f
   // Формируем строковый фильтр МойСклад: фильтры через точку с запятой работают как логическое «ИЛИ»
   // для одинаковых ключей в API МойСклад (filter=barcode=111;barcode=222)
   const filterParam = barcodeChunk.map((bc) => `barcode=${encodeURIComponent(bc)}`).join(';');
-  const url = `${config.apiUrl}/entity/assortment?limit=${barcodeChunk.length}&expand=product&filter=${filterParam}`;
+  // ВРЕМЕННОЕ РЕШЕНИЕ: limit=1 вместо limit=${barcodeChunk.length}
+  const url = `${config.apiUrl}/entity/assortment?limit=1&expand=product&filter=${filterParam}`;
 
   const maxRetries = 3;
   let response;
@@ -200,9 +201,8 @@ export async function fetchAssortmentByBarcodes(barcodes, config, customFetch = 
   // Получаем уникальный список штрихкодов для оптимизации числа сетевых запросов
   const uniqueBarcodes = [...new Set(barcodes.map((b) => String(b).trim()).filter(Boolean))];
 
-  // Разбиваем на чанки строго по 10 штрихкодов в соответствии с техническим заданием
-  const chunks = chunkArray(uniqueBarcodes, 10);
-
+  // ВРЕМЕННОЕ РЕШЕНИЕ: Разбиваем на чанки по 1 шт. вместо 10
+  const chunks = chunkArray(uniqueBarcodes, 1);
   // Выполняем запросы для всех чанков и объединяем результаты в единый массив
   const allRows = [];
   const delayMs = config.requestDelayMs ?? 150;
