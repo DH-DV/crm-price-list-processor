@@ -38,6 +38,15 @@ export class MoySkladUnavailableError extends Error {
 }
 
 /**
+ * Задержка выполнения на указанное количество миллисекунд.
+ *
+ * @param {number} ms - Время задержки в миллисекундах.
+ * @returns {Promise<void>}
+ */
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+/**
  * Вспомогательная функция для разделения массива элементов на чанки (порции) заданного размера.
  *
  * @template T
@@ -79,24 +88,35 @@ export async function fetchAssortmentChunk(barcodeChunk, config, customFetch = f
   const filterParam = barcodeChunk.map((bc) => `barcode=${encodeURIComponent(bc)}`).join(';');
   const url = `${config.apiUrl}/entity/assortment?limit=${barcodeChunk.length}&expand=product&filter=${filterParam}`;
 
+  const maxRetries = 3;
   let response;
-  try {
-    response = await customFetch(url, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${config.token}`,
-        'Content-Type': 'application/json;charset=utf-8',
-        'Accept-Encoding': 'gzip',
-      },
-    });
-  } catch (networkError) {
-    throw new MoySkladUnavailableError(networkError.message);
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      response = await customFetch(url, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${config.token}`,
+          'Content-Type': 'application/json;charset=utf-8',
+          'Accept-Encoding': 'gzip',
+        },
+      });
+    } catch (networkError) {
+      throw new MoySkladUnavailableError(networkError.message);
+    }
+
+    if (response.status === 429 && attempt < maxRetries) {
+      const retryAfter = Number(response.headers?.get?.('X-Lognex-Retry-After')) || 1000;
+      await sleep(retryAfter);
+      continue;
+    }
+
+    break;
   }
 
   if (!response.ok) {
     throw new MoySkladUnavailableError(`HTTP ${response.status}: ${response.statusText}`);
   }
-
   let data;
   try {
     data = await response.json();
@@ -185,11 +205,18 @@ export async function fetchAssortmentByBarcodes(barcodes, config, customFetch = 
 
   // Выполняем запросы для всех чанков и объединяем результаты в единый массив
   const allRows = [];
-  for (const chunk of chunks) {
+  const delayMs = config.requestDelayMs ?? 150;
+
+  for (let i = 0; i < chunks.length; i++) {
+    const chunk = chunks[i];
     const rows = await fetchAssortmentChunk(chunk, config, customFetch);
     allRows.push(...rows);
-  }
 
+    // Пауза между запросами для соблюдения лимитов API МойСклад (rate limits)
+    if (i < chunks.length - 1 && delayMs > 0) {
+      await sleep(delayMs);
+    }
+  }
   // Создаем карту соответствия: штрихкод -> нормализованная запись
   const barcodeMap = new Map();
 
